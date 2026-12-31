@@ -56,6 +56,24 @@ Margin softens harsh YouTube videos with a customizable reading-light filter and
 
 ## Installation
 
-1. **Download the repository**
-   ```bash
-   git clone [https://github.com/Swas-esc/Margin.git](https://github.com/Swas-esc/Margin.git)
+1. **Get the files:** Click **Code → Download ZIP** and extract it to a permanent folder (or run `git clone https://github.com/Swas-esc/Margin.git`).
+2. **Open Extensions:** Visit `chrome://extensions` in Chrome and toggle **Developer mode** ON (top-right).
+3. **Load unpacked:** Click **Load unpacked** (top-left) and select the `Margin` folder containing `manifest.json`.
+
+### Pin & launch
+1. Click the **puzzle piece** icon in Chrome's toolbar and **pin Margin**.
+2. Hard-refresh any open YouTube tab (`Ctrl + Shift + R` / `Cmd + Shift + R`).
+3. Click the **Margin** icon for filters and themes, or press `Alt + N` on a video for notes.
+
+### Updating Margin later
+- **Git:** Run `git pull origin main` in the `Margin` folder, then click **Reload (↻)** on the Margin card in `chrome://extensions`.
+- **ZIP:** Extract the new version over your existing folder, then click **Reload (↻)** in `chrome://extensions`.
+
+### Quick fixes
+- **Manifest missing:** Select the inner `Margin` folder that directly holds `manifest.json`.
+- **Path not found:** Folder was moved or renamed—click **Remove** and run **Load unpacked** again.
+- **Shortcut not working:** Hard-refresh the YouTube tab after installing or reloading.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE) — you are free to use, modify, and distribute it with attribution.
