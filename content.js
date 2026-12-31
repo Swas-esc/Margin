@@ -19,10 +19,14 @@ function hasChromeStorageSync() {
   return typeof chrome !== "undefined" && chrome.storage && chrome.storage.sync;
 }
 
-// Returns true only on the YT video pages (/watch or /shorts)
+// Returns true only on the YT video pages (/watch, /shorts, or /live)
 function isVideoPage() {
   const path = window.location.pathname;
-  return path.startsWith("/watch") || path.startsWith("/shorts");
+  return (
+    path.startsWith("/watch") ||
+    path.startsWith("/shorts") ||
+    path.startsWith("/live/")
+  );
 }
 
 // Builds the CSS filter string from the current settings object

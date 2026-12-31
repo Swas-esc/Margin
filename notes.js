@@ -26,9 +26,74 @@ function sortNotesChronologically() {
   videoNotes.sort((a, b) => getNoteSeconds(a) - getNoteSeconds(b));
 }
 
-// Shared MD generator used by both ".MD" download and "Copt All"
+// Safe storage checks in case an old tab runs after reloading the extension
+function hasNotesStorageSync() {
+  return typeof chrome !== "undefined" && Boolean(chrome.storage && chrome.storage.sync);
+}
+
+function hasNotesStorageLocal() {
+  return typeof chrome !== "undefined" && Boolean(chrome.storage && chrome.storage.local);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getSafeNoteUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "#";
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {
+    // Fall through to safe fallback
+  }
+  return "#";
+}
+
+function getVideoTitle() {
+  return (document.title || "").replace(/\s*-\s*YouTube$/, "").trim() || "YouTube_Video";
+}
+
+function sanitizeFilename(name) {
+  const cleaned = String(name || "")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "");
+  return cleaned || "YouTube_Video";
+}
+
+function buildTimestampUrl(href, seconds) {
+  const safeSeconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  try {
+    const url = new URL(href);
+    url.searchParams.set("t", `${safeSeconds}s`);
+    url.hash = "";
+    return url.toString();
+  } catch {
+    const sep = String(href).includes("?") ? "&" : "?";
+    return `${href}${sep}t=${safeSeconds}s`;
+  }
+}
+
+function formatAnkiField(value) {
+  const str = String(value ?? "");
+  if (/[\t\r\n"]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+// Shared MD generator used by both ".MD" download and "Copy All"
 function buildMarkdownContent() {
-  const videoTitle = document.title.replace("- YouTube", "").trim();
+  const videoTitle = getVideoTitle();
   let content = `# Video Notes: ${videoTitle}\n\n`;
 
   videoNotes.forEach((n) => {
@@ -55,12 +120,14 @@ let pauseOnTypeEnabled = true;
 let didAutoPause = false;
 
 // Load saved Pause-on-Type preference from chrome.storage.sync on startup
-chrome.storage.sync.get(["pauseOnTypeEnabled"], (result) => {
-  if (typeof result.pauseOnTypeEnabled === "boolean") {
-    pauseOnTypeEnabled = result.pauseOnTypeEnabled;
-    updatePauseOnTypeButtonUI();
-  }
-});
+if (hasNotesStorageSync()) {
+  chrome.storage.sync.get(["pauseOnTypeEnabled"], (result) => {
+    if (typeof result.pauseOnTypeEnabled === "boolean") {
+      pauseOnTypeEnabled = result.pauseOnTypeEnabled;
+      updatePauseOnTypeButtonUI();
+    }
+  });
+}
 
 // Update the visual state of the pause-on-type toggle chip inside the panel
 function updatePauseOnTypeButtonUI() {
@@ -119,14 +186,20 @@ function handleEditorFocus() {
   }
 }
 
-// Converts raw seconds (eg. 125) into MM:SS format (eg. 2:05)
+// Converts raw seconds (eg. 125 -> "02:05", 3665 -> "01:01:05")
 function formatTime(seconds) {
-  const m = Math.floor(seconds / 60)
+  const safeSeconds =
+    typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+      ? Math.floor(seconds)
+      : 0;
+  const h = Math.floor(safeSeconds / 3600);
+  const m = Math.floor((safeSeconds % 3600) / 60)
     .toString()
     .padStart(2, "0");
-  const s = Math.floor(seconds % 60)
-    .toString()
-    .padStart(2, "0");
+  const s = (safeSeconds % 60).toString().padStart(2, "0");
+  if (h > 0) {
+    return `${h.toString().padStart(2, "0")}:${m}:${s}`;
+  }
   return `${m}:${s}`;
 }
 
@@ -204,6 +277,7 @@ function getStorageKey(videoId) {
 
 // Saves the current videoNotes array to chrome.storage.local
 function saveNotesForCurrentVideo() {
+  if (!hasNotesStorageLocal()) return;
   const videoId = currentVideoId || getCurrentVideoId();
   if (!videoId) return; // Do nothing if not on a video page
 
@@ -224,7 +298,7 @@ function loadNotesForCurrentVideo() {
   currentVideoId = requestedId;
 
   // Clear the list if we navigated to a non-video page (eg. home)
-  if (!requestedId) {
+  if (!requestedId || !hasNotesStorageLocal()) {
     videoNotes = [];
     renderNotesList();
     updateTimestampTag();
@@ -363,6 +437,10 @@ function openEditNoteModal(noteIndex) {
   const note = videoNotes[noteIndex];
   if (!note) return;
 
+  // Remove any already-open edit modal so duplicate IDs never accumulate
+  const existingScrim = document.getElementById("m3EditScrim");
+  if (existingScrim) existingScrim.remove();
+
   // create Scrim Backdrop
   const scrim = document.createElement("div");
   scrim.id = "m3EditScrim";
@@ -406,13 +484,11 @@ function openEditNoteModal(noteIndex) {
     <div style="display: flex; flex-direction: column; flex: 1; min-height: 0;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
         <span style="font-size: 11px; font-weight: 700; color: var(--md-sys-color-primary, #f8bd67); text-transform: uppercase; letter-spacing: 0.5px;">Edit Note</span>
-        <span style="font-size: 11px; font-weight: 700; background: var(--md-sys-color-primary-container, #5f3f00); color: var(--md-sys-color-primary, #f8bd67); padding: 2px 8px; border-radius: 100px;">
-          ${note.time}
-        </span>
+        <span id="m3EditTimeBadge" style="font-size: 11px; font-weight: 700; background: var(--md-sys-color-primary-container, #5f3f00); color: var(--md-sys-color-primary, #f8bd67); padding: 2px 8px; border-radius: 100px;"></span>
       </div>
 
-      <input type="text" id="m3EditTitleInput" class="m3-edit-input-title" value="${note.title.replace(/"/g, "&quot;")}" placeholder="Title">
-      <textarea id="m3EditBodyInput" class="m3-edit-input-body" placeholder="Enter details...">${note.text}</textarea>
+      <input type="text" id="m3EditTitleInput" class="m3-edit-input-title" placeholder="Title">
+      <textarea id="m3EditBodyInput" class="m3-edit-input-body" placeholder="Enter details..."></textarea>
     </div>
 
     <!-- Bottom Action Bar (Save Button strictly bottom-right) -->
@@ -424,9 +500,16 @@ function openEditNoteModal(noteIndex) {
   scrim.appendChild(modal);
   document.body.appendChild(scrim);
 
-  // Focus body textareas
+  // Assign user-controlled values safely via DOM properties (prevents HTML/XSS injection)
+  const timeBadge = document.getElementById("m3EditTimeBadge");
+  const titleInput = document.getElementById("m3EditTitleInput");
   const bodyInput = document.getElementById("m3EditBodyInput");
-  bodyInput.focus();
+  if (timeBadge) timeBadge.textContent = note.time || "00:00";
+  if (titleInput) titleInput.value = note.title || "";
+  if (bodyInput) {
+    bodyInput.value = note.text || "";
+    bodyInput.focus();
+  }
 
   // Dismiss with m3 Motion Curve
   function closeModal() {
@@ -860,7 +943,9 @@ function injectNotesPanel() {
   updatePauseOnTypeButtonUI();
   document.getElementById("pauseOnTypeToggleBtn").onclick = () => {
     pauseOnTypeEnabled = !pauseOnTypeEnabled;
-    chrome.storage.sync.set({ pauseOnTypeEnabled: pauseOnTypeEnabled });
+    if (hasNotesStorageSync()) {
+      chrome.storage.sync.set({ pauseOnTypeEnabled: pauseOnTypeEnabled });
+    }
     updatePauseOnTypeButtonUI();
   };
 
@@ -974,8 +1059,7 @@ function saveCurrentNote() {
       ? lockedTimestampSeconds
       : Math.floor(video.currentTime);
   const timeFormatted = formatTime(currentSeconds);
-  const videoUrl = window.location.href.split("&")[0];
-  const timestampUrl = `${videoUrl}&t=${currentSeconds}s`;
+  const timestampUrl = buildTimestampUrl(window.location.href, currentSeconds);
 
   // Make sure currentVideoId is Synced before saving
   currentVideoId = getCurrentVideoId();
@@ -1062,20 +1146,21 @@ function renderNotesList() {
       transition: background 0.2s ease;
     `;
 
+    const safeTitle = escapeHtml(note.title || "Untitled Note");
+    const safeTime = escapeHtml(note.time || "00:00");
+    const safeUrl = escapeHtml(getSafeNoteUrl(note.url));
+    const safeBody = escapeHtml((note.text || "").trim());
+
     card.innerHTML = `
       <!-- Static Header Row: Title & Action Stack -->
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
         <!-- Clickable Title Trigger -->
-        <span class="note-title-btn" data-index="${originalIndex}">
-          ${note.title || "Untitled Note"}
-        </span>
+        <span class="note-title-btn" data-index="${originalIndex}">${safeTitle}</span>
 
         <!-- Right Action Cluster (Fixed Anchors) -->
         <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex-shrink: 0;">
           <!-- Timestamp Badge (clicks seek in-page; middle-click still opens new tab) -->
-          <a href="${note.url}" target="_blank" class="note-timestamp-link" data-index="${originalIndex}" title="Jump to ${note.time}" style="font-size: 10px; background: var(--md-sys-color-primary-container); color: var(--md-sys-color-primary); text-decoration: none; padding: 1px 0; border-radius: 100px; font-weight: 700; text-align: center; width: 100%; display: block; box-sizing: border-box; cursor: pointer;">
-            ${note.time}
-          </a>
+          <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="note-timestamp-link" data-index="${originalIndex}" title="Jump to ${safeTime}" style="font-size: 10px; background: var(--md-sys-color-primary-container); color: var(--md-sys-color-primary); text-decoration: none; padding: 1px 0; border-radius: 100px; font-weight: 700; text-align: center; width: 100%; display: block; box-sizing: border-box; cursor: pointer;">${safeTime}</a>
 
           <!-- Actions Row -->
           <div style="display: flex; align-items: center; gap: 4px;">
@@ -1093,7 +1178,7 @@ function renderNotesList() {
       <!-- Accordion Expanding Container for Note Body -->
       <div class="note-card-accordion">
         <div>
-          <p style="margin: 0; font-size: 11px; color: var(--md-sys-color-on-surface-variant); font-weight: 400; line-height: 1.4; white-space: pre-wrap; word-break: break-word; border-top: 1px dashed var(--md-sys-color-surface-container-high); padding-top: 6px; margin-top: 4px;">${(note.text || "").trim()}</p>
+          <p style="margin: 0; font-size: 11px; color: var(--md-sys-color-on-surface-variant); font-weight: 400; line-height: 1.4; white-space: pre-wrap; word-break: break-word; border-top: 1px dashed var(--md-sys-color-surface-container-high); padding-top: 6px; margin-top: 4px;">${safeBody}</p>
         </div>
       </div>
     `;
@@ -1140,10 +1225,12 @@ function renderNotesList() {
 }
 
 // 6. Exporters & Bulk Actions
+let copyFeedbackTimeoutId = null;
+
 function exportToMarkdown() {
   if (videoNotes.length === 0) return;
   const { videoTitle, content } = buildMarkdownContent();
-  downloadFile(content, `${videoTitle}_Notes.md`, "text/markdown");
+  downloadFile(content, `${sanitizeFilename(videoTitle)}_Notes.md`, "text/markdown");
 }
 
 function copyAllNotesToClipboard() {
@@ -1152,23 +1239,20 @@ function copyAllNotesToClipboard() {
   const { content } = buildMarkdownContent();
   const copyBtn = document.getElementById("copyAllNotesBtn");
 
+  const showCopyFeedback = (label) => {
+    if (!copyBtn) return;
+    if (copyFeedbackTimeoutId) clearTimeout(copyFeedbackTimeoutId);
+    copyBtn.innerText = label;
+    copyFeedbackTimeoutId = setTimeout(() => {
+      copyBtn.innerText = "Copy";
+      copyFeedbackTimeoutId = null;
+    }, 1500);
+  };
+
   navigator.clipboard
     .writeText(content)
-    .then(() => {
-      if (!copyBtn) return;
-      const originalText = copyBtn.innerText;
-      copyBtn.innerText = "Copied!";
-      setTimeout(() => {
-        copyBtn.innerText = "Copy";
-      }, 1500);
-    })
-    .catch(() => {
-      if (!copyBtn) return;
-      copyBtn.innerText = "Failed";
-      setTimeout(() => {
-        copyBtn.innerText = "Copy";
-      }, 1500);
-    });
+    .then(() => showCopyFeedback("Copied!"))
+    .catch(() => showCopyFeedback("Failed"));
 }
 
 function clearAllNotesForCurrentVideo() {
@@ -1194,14 +1278,16 @@ function clearAllNotesForCurrentVideo() {
 
 function exportToAnki() {
   if (videoNotes.length === 0) return;
-  const videoTitle = document.title.replace("- YouTube", "").trim();
+  const videoTitle = getVideoTitle();
   let content = `#separator:tab\n#html:false\n`;
 
   videoNotes.forEach((n) => {
-    content += `${n.title} (${n.time})\t${n.text} - ${n.url}\n`;
+    const front = formatAnkiField(`${n.title || "Untitled Note"} (${n.time || "00:00"})`);
+    const back = formatAnkiField(`${n.text || ""} - ${n.url || ""}`);
+    content += `${front}\t${back}\n`;
   });
 
-  downloadFile(content, `${videoTitle}_Anki.txt`, "text/plain");
+  downloadFile(content, `${sanitizeFilename(videoTitle)}_Anki.txt`, "text/plain");
 }
 
 function downloadFile(data, filename, type) {
@@ -1241,20 +1327,18 @@ document.addEventListener("yt-navigate-finish", () => {
 // Global Hotkey Listener: Alt + N (Toggle Panel)
 document.addEventListener("keydown", (event) => {
   if (event.altKey && (event.key === "N" || event.key === "n")) {
-    // Avoid toggling if typing in native input elements outside the extension
-    const tag = document.activeElement
-      ? document.activeElement.tagName.toLowerCase()
-      : "";
-    if (tag === "input" || tag === "textarea") {
-      const activeId = document.activeElement.id;
-      // Allow toggle unless actively typing in another input
-      if (
-        activeId !== "noteTitleInput" &&
-        activeId !== "noteBodyInput" &&
-        tag !== "body"
-      ) {
-        return;
-      }
+    // Avoid toggling if typing in native inputs or contenteditable fields (e.g., YT comments/chat)
+    const active = document.activeElement;
+    const tag = active ? active.tagName.toLowerCase() : "";
+    const activeId = active ? active.id : "";
+    const isExtensionInput =
+      activeId === "noteTitleInput" ||
+      activeId === "noteBodyInput" ||
+      activeId === "m3EditTitleInput" ||
+      activeId === "m3EditBodyInput" ||
+      activeId === "notesSearchInput";
+    if (!isExtensionInput && (tag === "input" || tag === "textarea" || active?.isContentEditable)) {
+      return;
     }
     event.preventDefault();
     togglePanel();
